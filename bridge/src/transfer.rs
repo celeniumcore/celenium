@@ -11,7 +11,10 @@ use celenium_consensus_core::{
 use celenium_txscript::pay_to_address_script;
 
 const MAX_TRANSFER_INPUTS: usize = 128;
-pub(crate) const FALLBACK_FEERATE: f64 = 0.25;
+/// Policy floor in pradha per gram. Matches the node's minimum relay fee
+/// (`DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE` = 10_000 pradha/kg), so a fee the
+/// bridge quotes is always accepted by the mempool.
+pub(crate) const FALLBACK_FEERATE: f64 = 10.0;
 
 /// A signed quote. Preparing does not broadcast or reserve its inputs.
 #[derive(Clone, Debug)]
@@ -91,6 +94,29 @@ pub(crate) fn standard_transfer_mass(params: &Params) -> u64 {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_transfer(
+    params: &Params,
+    daa_score: u64,
+    source: &Address,
+    destination: &Address,
+    amount: u64,
+    fee: Option<u64>,
+    feerate: f64,
+    secret: &[u8; 32],
+    utxos: Vec<(TransactionOutpoint, UtxoEntry)>,
+) -> Result<SignableTransaction> {
+    let retry = utxos.clone();
+    match select_transfer(params, daa_score, source, destination, amount, fee, feerate, secret, utxos) {
+        Err(e) if fee.is_some() && e.to_string().starts_with("InsufficientFee") => {
+            // A quoted fee stops covering the transaction the moment selection
+            // grows past what the quote assumed. Price the transaction actually
+            // built instead of refusing a send the balance covers.
+            select_transfer(params, daa_score, source, destination, amount, None, feerate, secret, retry)
+        }
+        other => other,
+    }
+}
+
+fn select_transfer(
     params: &Params,
     daa_score: u64,
     source: &Address,
@@ -445,13 +471,48 @@ mod tests {
     fn exact_input_value_omits_zero_change_and_keeps_requested_fee() {
         let (source, secret) = wallet(1);
         let (dest, _) = wallet(2);
-        let signed =
-            build_transfer(&SIMNET_PARAMS, 1, &source, &dest, 100_000_000, Some(509), 0.25, &secret, inputs(&source, &[100_000_509]))
-                .unwrap();
+        let fee = fee_for_mass(standard_transfer_mass(&SIMNET_PARAMS), FALLBACK_FEERATE).unwrap();
+        let signed = build_transfer(
+            &SIMNET_PARAMS,
+            1,
+            &source,
+            &dest,
+            100_000_000,
+            Some(fee),
+            FALLBACK_FEERATE,
+            &secret,
+            inputs(&source, &[100_000_000 + fee]),
+        )
+        .unwrap();
         assert_eq!(signed.tx.outputs.len(), 1);
         assert_eq!(signed.tx.outputs[0].value, 100_000_000);
         let quote = PreparedTransfer::new(signed, &SIMNET_PARAMS).unwrap();
-        assert_eq!(quote.fee_pradha(), 509);
+        assert_eq!(quote.fee_pradha(), fee);
+    }
+
+    #[test]
+    fn stale_quote_is_repriced_instead_of_rejected() {
+        let (source, secret) = wallet(1);
+        let (dest, _) = wallet(2);
+        // 509 pradha only covers a single-input transfer at the old 0.25 pradha/g
+        // rate; this quote is stale for both reasons and must not block the send.
+        let signed = build_transfer(
+            &SIMNET_PARAMS,
+            1,
+            &source,
+            &dest,
+            150_000_000,
+            Some(509),
+            FALLBACK_FEERATE,
+            &secret,
+            inputs(&source, &[100_000_000, 100_000_000]),
+        )
+        .unwrap();
+        assert_eq!(signed.tx.inputs.len(), 2);
+        assert_eq!(signed.tx.outputs[0].value, 150_000_000);
+        let quote = PreparedTransfer::new(signed, &SIMNET_PARAMS).unwrap();
+        let standard = fee_for_mass(standard_transfer_mass(&SIMNET_PARAMS), FALLBACK_FEERATE).unwrap();
+        assert!(quote.fee_pradha() >= standard, "charged {} < {standard}", quote.fee_pradha());
     }
 
     #[test]
@@ -475,8 +536,8 @@ mod tests {
         let mut params = SIMNET_PARAMS;
         params.storage_mass_amount_floor = 4_000_000;
         for amount in [1, 1000] {
-            let signed =
-                build_transfer(&params, 1, &source, &dest, amount, None, 0.25, &secret, inputs(&source, &[2_079_547])).unwrap();
+            let signed = build_transfer(&params, 1, &source, &dest, amount, None, FALLBACK_FEERATE, &secret, inputs(&source, &[2_079_547]))
+                .unwrap();
             assert_eq!(signed.tx.outputs[0].value, amount);
             assert_eq!(signed.tx.outputs.len(), 2);
             assert_eq!(
@@ -487,7 +548,8 @@ mod tests {
                 250_000
             );
             let quote = PreparedTransfer::new(signed, &params).unwrap();
-            assert_eq!(quote.fee_pradha(), 509);
+            let expected = fee_for_mass(standard_transfer_mass(&params), FALLBACK_FEERATE).unwrap();
+            assert_eq!(quote.fee_pradha(), expected);
         }
     }
 
@@ -540,13 +602,17 @@ mod tests {
     }
 
     #[test]
-    fn exact_fee_rejects_underpayment_instead_of_changing_it() {
+    fn underpaid_explicit_fee_is_repriced_instead_of_refused() {
         let (source, secret) = wallet(1);
         let (dest, _) = wallet(2);
-        let result =
-            build_transfer(&SIMNET_PARAMS, 1, &source, &dest, 100_000_000, Some(275), 0.25, &secret, inputs(&source, &[200_000_000]));
-        assert!(result.is_err(), "an underpaid fee must not produce a transaction");
-        assert!(result.unwrap_err().to_string().contains("required 509"));
+        // A caller that quotes 275 pradha is short of the 509 the single-input
+        // transfer actually costs; the bridge prices what it built rather than
+        // refusing a send the balance already covers.
+        let signed =
+            build_transfer(&SIMNET_PARAMS, 1, &source, &dest, 100_000_000, Some(275), 0.25, &secret, inputs(&source, &[200_000_000]))
+                .unwrap();
+        let quote = PreparedTransfer::new(signed, &SIMNET_PARAMS).unwrap();
+        assert_eq!(quote.fee_pradha(), 509);
     }
 
     #[test]

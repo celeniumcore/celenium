@@ -103,7 +103,7 @@ Ideally, this includes deposit and withdrawal flows, block template handling, mi
 
 ## Fee Adaptation
 
-On Toccata activation, the minimum fee rate will increase from 1 pradha/gram to 100 pradha/gram. If you use the RPC fee estimation API to set your fees (most wallets do), you don't need to change anything. Otherwise, you'll need to update your code to create transactions with the correct fee rate.
+Celenium's minimum fee rate is **10 pradha/gram** (10,000 pradha per kg of transaction mass). If you use the RPC fee estimation API to set your fees (most wallets do), you don't need to change anything. Otherwise, update your code to create transactions with at least that rate.
 
 If you use `kaspawallet` from the Go Celeniumd repo, download the new [v0.12.23 release](https://github.com/kaspanet/celeniumd/releases/tag/v0.12.23), which is adapted to the new minimum fee rate.
 
@@ -134,7 +134,7 @@ Updated proto files: [`messages.proto`](../rpc/grpc/core/proto/messages.proto), 
 ### Wallet software
 
 - If you use the RPC fee estimation API, no fee calculation change is required.
-- If your software uses fixed fee assumptions, update the minimum standard fee calculation from `1 pradha` per gram to `100 pradha` per gram. The fee floor is `100 pradha * max(compute grams, 2 * transaction bytes)`. Without this change, direct transaction submissions to upgraded nodes can fail.
+- If your software uses fixed fee assumptions, use a minimum of `10 pradha` per gram. The fee floor is `10 pradha * max(compute grams, 2 * transaction bytes)`. Without this change, direct transaction submissions to nodes can fail.
 - If you construct transactions manually, review [Deprecation of `Transaction.mass` in Transaction APIs](#deprecation-of-transactionmass-in-transaction-apis) before reading or writing transaction mass fields.
 
 ### Exchanges
@@ -142,7 +142,7 @@ Updated proto files: [`messages.proto`](../rpc/grpc/core/proto/messages.proto), 
 - Upgrade all nodes before activation.
 - Use an updated SDK: [rusty-kaspa v2.0.1 or newer](https://github.com/kaspanet/rusty-kaspa/releases/latest) or [Go Celeniumd v0.12.23](https://github.com/kaspanet/celeniumd/releases/tag/v0.12.23). If you generate your own RPC bindings, regenerate them after reviewing [gRPC/protobuf Changes](#grpcprotobuf-changes).
 - Test deposit, withdrawal, indexing, balance tracking, and fee-estimation flows against Testnet-10.
-- If transaction submission does not use the RPC fee estimation API, update fee calculation to `100 pradha * max(compute grams, 2 * transaction bytes)`.
+- If transaction submission does not use the RPC fee estimation API, update fee calculation to `10 pradha * max(compute grams, 2 * transaction bytes)`.
 - Update transaction parsing to accept transaction version `1` and write `storageMass` / `storage_mass` instead of `mass`.
 
 ### Miners
