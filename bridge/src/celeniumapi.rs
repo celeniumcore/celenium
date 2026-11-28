@@ -1087,17 +1087,23 @@ impl CeleniumApi {
         Ok(submitted)
     }
 
+    /// `fee_pradha=None` or `Some(0)` lets the bridge pick the mass-based fee for the
+    /// UTXO set it actually selects. Returns (txid, fee_pradha) so the caller can show
+    /// the real fee instead of a stale estimate.
     pub async fn send_coins(
         &self,
         from_address: &str,
         to_address: &str,
         amount_pradha: u64,
-        fee_pradha: u64,
+        fee_pradha: Option<u64>,
         private_key_hex: &str,
-    ) -> Result<String> {
-        let prepared =
-            self.prepare_transfer_inner(from_address, to_address, amount_pradha, Some(fee_pradha), private_key_hex, None).await?;
-        self.submit_prepared_transfer(prepared).await
+    ) -> Result<(String, u64)> {
+        let prepared = self
+            .prepare_transfer_inner(from_address, to_address, amount_pradha, fee_pradha.filter(|fee| *fee > 0), private_key_hex, None)
+            .await?;
+        let fee = prepared.fee_pradha();
+        let txid = self.submit_prepared_transfer(prepared).await?;
+        Ok((txid, fee))
     }
 
     /// Signs an exact quote without broadcasting, so the faucet can check its fee budget first.
@@ -1189,6 +1195,7 @@ impl CeleniumApi {
         let secret = hex::decode(private_key_hex.trim().trim_start_matches("0x")).context("secret is not valid hex")?;
         let secret: [u8; 32] = secret.try_into().map_err(|_| anyhow::anyhow!("secret must be 32 bytes"))?;
         crate::transfer::validate_request(&params, &source, &destination, amount_pradha, &secret)?;
+        crate::transfer::ensure_transfer_amount(amount_pradha)?;
         let feerate = self.transfer_feerate().await?;
         let inputs =
             self.unspent_address_entries(&source).await?.into_iter().map(|u| (u.outpoint.into(), u.utxo_entry.into())).collect();

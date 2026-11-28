@@ -859,7 +859,10 @@ async fn handle_http_request(
         let body = match NODE_API.get() {
             None => r#"{"error":"node api not ready"}"#.to_string(),
             Some(api) => match api.estimate_standard_fee().await {
-                Ok(fee) => format!(r#"{{"feePradha":{fee}}}"#),
+                Ok(fee) => format!(
+                    r#"{{"feePradha":{fee},"minTransferPradha":{}}}"#,
+                    crate::transfer::MIN_TRANSFER_PRADHA
+                ),
                 Err(e) => {
                     tracing::warn!("fee estimate failed: {e:#}");
                     r#"{"error":"fee estimate failed"}"#.to_string()
@@ -1065,14 +1068,17 @@ async fn handle_http_request(
                     let from = v.get("from").and_then(|x| x.as_str()).unwrap_or("");
                     let to = v.get("to").and_then(|x| x.as_str()).unwrap_or("");
                     let amount = v.get("amountPradha").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let fee = v.get("feePradha").and_then(|x| x.as_u64()).unwrap_or(0);
+                    // feePradha=0 (or omitted) means "auto" — bridge computes the real
+                    // mass-based fee for the selected UTXO set. A non-zero value is
+                    // treated as a caller-supplied exact fee for backward compat.
+                    let fee = v.get("feePradha").and_then(|x| x.as_u64()).filter(|f| *f > 0);
                     let privkey = v.get("privateKeyHex").and_then(|x| x.as_str()).unwrap_or("");
 
                     if from.is_empty() || to.is_empty() || privkey.is_empty() || amount == 0 {
                         serde_json::json!({ "error": "missing from/to/amountPradha/privateKeyHex" }).to_string()
                     } else {
                         match api.send_coins(from, to, amount, fee, privkey).await {
-                            Ok(txid) => serde_json::json!({ "txid": txid }).to_string(),
+                            Ok((txid, fee_pradha)) => serde_json::json!({ "txid": txid, "feePradha": fee_pradha }).to_string(),
                             Err(e) => {
                                 tracing::warn!("send_coins failed: {e:#}");
                                 serde_json::json!({ "error": format!("{e:#}") }).to_string()

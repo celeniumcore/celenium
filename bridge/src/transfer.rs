@@ -11,10 +11,24 @@ use celenium_consensus_core::{
 use celenium_txscript::pay_to_address_script;
 
 const MAX_TRANSFER_INPUTS: usize = 128;
+/// Anti-dust floor for user-facing sends. A standard transfer already costs
+/// ~408 pradha in fees, so a smaller output is worth less than the cost of
+/// spending it later.
+pub const MIN_TRANSFER_PRADHA: u64 = 1_000;
+
+pub(crate) fn ensure_transfer_amount(amount_pradha: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        amount_pradha >= MIN_TRANSFER_PRADHA,
+        "minimum transfer is {} pradha; {} was requested",
+        MIN_TRANSFER_PRADHA,
+        amount_pradha
+    );
+    Ok(())
+}
 /// Policy floor in pradha per gram. Matches the node's minimum relay fee
-/// (`DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE` = 10_000 pradha/kg), so a fee the
+/// (`DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE` = 200 pradha/kg), so a fee the
 /// bridge quotes is always accepted by the mempool.
-pub(crate) const FALLBACK_FEERATE: f64 = 10.0;
+pub(crate) const FALLBACK_FEERATE: f64 = 0.20;
 
 /// A signed quote. Preparing does not broadcast or reserve its inputs.
 #[derive(Clone, Debug)]
@@ -494,8 +508,9 @@ mod tests {
     fn stale_quote_is_repriced_instead_of_rejected() {
         let (source, secret) = wallet(1);
         let (dest, _) = wallet(2);
-        // 509 pradha only covers a single-input transfer at the old 0.25 pradha/g
-        // rate; this quote is stale for both reasons and must not block the send.
+        // 509 pradha was quoted at the old 0.25 pradha/g floor and only covers
+        // one input; this transfer spends two, so the quote is stale for both
+        // reasons and must be repriced instead of blocked.
         let signed = build_transfer(
             &SIMNET_PARAMS,
             1,
@@ -642,5 +657,12 @@ mod tests {
         );
         assert_eq!(signed.tx.outputs[0].value, 1_039_773);
         celenium_consensus_core::sign::verify(&signed.as_verifiable()).unwrap();
+    }
+
+    #[test]
+    fn transfer_amount_floor_rejects_dust() {
+        assert!(ensure_transfer_amount(MIN_TRANSFER_PRADHA).is_ok());
+        assert!(ensure_transfer_amount(MIN_TRANSFER_PRADHA - 1).is_err());
+        assert!(ensure_transfer_amount(0).is_err());
     }
 }
