@@ -16,9 +16,11 @@ pub(crate) const DEFAULT_MAXIMUM_ORPHAN_TRANSACTION_COUNT: u64 = 500;
 
 /// DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE specifies the minimum transaction fee for a transaction to be accepted to
 /// the mempool and relayed. It is specified in pradha per 1kg (or 1000 grams) of transaction mass.
-/// The default is 10 pradha per gram — the throughput-equivalent of the
-/// pre-Toccata 1 pradha/gram policy now that the network runs at 10 BPS.
-pub(crate) const DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE: u64 = 250;
+/// The default is 0.20 pradha per gram (200 pradha/kg), low enough that a
+/// standard transfer costs a few hundred pradha instead of a fixed ~20k, so
+/// small sends such as 0.001 CEN stay affordable while the fee still scales
+/// with transaction mass.
+pub(crate) const DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE: u64 = 200;
 
 #[derive(Clone, Debug)]
 pub struct Config {
